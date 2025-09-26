@@ -1,0 +1,32 @@
+// Screen capture service for recovery mode
+cc_library_static {
+    name: "librecovery_screen_capture",
+    recovery_available: true,
+    
+    srcs: [
+        "src/adb_transport_service.cpp",
+        "src/frame_buffer_reader.cpp", 
+        "src/image_encoder.cpp",
+        "src/key_injector.cpp",
+        "src/screen_capture_service.cpp",
+    ],
+    
+    export_include_dirs: [
+        "include",
+    ],
+    
+    shared_libs: [
+        "libbase",
+        "liblog",
+    ],
+    
+    static_libs: [
+        "libminui",
+    ],
+    
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-DALLOW_SCREEN_CAPTURE",
+    ],
+}

@@ -1,0 +1,17 @@
+diff --git a/private/recovery.te b/private/recovery.te
+index 8b9fa3c..647e802 100755
+--- a/private/recovery.te
++++ b/private/recovery.te
+@@ -76,4 +76,12 @@ allow recovery ttyGS_device:dir { search };
+ allow recovery ttyGS_device:chr_file { open read write ioctl };
+ allow recovery boottime_prop:property_service { set };
+ 
++#recovery.te
++allow recovery self:tcp_socket { setopt create bind listen accept read write getattr };
++allow recovery port:tcp_socket name_bind;
++allow recovery node:tcp_socket node_bind;
++
++#key 事件注入
++allow recovery input_device:chr_file { open read write ioctl };
++allow recovery input_device:dir { search };
+ 

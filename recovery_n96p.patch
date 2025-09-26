@@ -1,0 +1,232 @@
+diff --git a/Android.bp b/Android.bp
+index 914cd98..6282120 100755
+--- a/Android.bp
++++ b/Android.bp
+@@ -57,6 +57,7 @@ cc_defaults {
+ 
+         "-Wall",
+         "-Werror",
++        "-DALLOW_SCREEN_CAPTURE",
+     ],
+ }
+ 
+@@ -156,6 +157,7 @@ cc_binary {
+         "recovery_main.cpp",
+     ],
+ 
++
+     shared_libs: [
+         "android.hardware.health-V1-ndk", // from librecovery_utils
+         "librecovery_ui",
+@@ -166,8 +168,9 @@ cc_binary {
+         "librecovery_ui_default",
+         "libxgdrecovery",
+         "libsecurityprotocol",
+-	"saftyinfo_f",//Brown20230915
+-	"libsecurity",
++        "saftyinfo_f",//Brown20230915
++        "libsecurity",
++        "librecovery_screen_capture",
+     ],
+ 
+     required: [
+diff --git a/minui/graphics.cpp b/minui/graphics.cpp
+index b393e6f..d707a12 100755
+--- a/minui/graphics.cpp
++++ b/minui/graphics.cpp
+@@ -583,3 +583,10 @@ void gr_rotate(GRRotation rot) {
+ bool gr_has_multiple_connectors() {
+   return gr_backend->HasMultipleConnectors();
+ }
++
++// add by xgd: for screen capture start
++// provide public interface for screen capture service
++MinuiBackend* GetCurrentBackend() {
++  return gr_backend;
++}
++// add by xgd: for screen capture end
+\ No newline at end of file
+diff --git a/minui/graphics.h b/minui/graphics.h
+index ff063ae..bd32117 100644
+--- a/minui/graphics.h
++++ b/minui/graphics.h
+@@ -43,8 +43,22 @@ class MinuiBackend {
+   // Return true if the device supports multiple connectors.
+   virtual bool HasMultipleConnectors() = 0;
+ 
++  // add by xgd: for screen capture start
++  // Get current display surface for screen capture (optional)
++  virtual GRSurface* GetCurrentDisplaySurface() { return nullptr; }
++
++  // Get current displayed surface (not the next frame) for screen capture (optional)
++  virtual GRSurface* GetCurrentDisplayedSurface() { return nullptr; }
++  // add by xgd: for screen capture end
++
+   // Device cleanup when drawing is done.
+   virtual ~MinuiBackend() = default;
+ };
+ 
++// add by xgd: for screen capture start
++// provide public interface for screen capture service
++MinuiBackend* GetCurrentBackend();
++// add by xgd: for screen capture end
++MinuiBackend* GetCurrentBackend();
++
+ #endif  // _GRAPHICS_H_
+diff --git a/minui/graphics_drm.cpp b/minui/graphics_drm.cpp
+index c17cef9..855465e 100644
+--- a/minui/graphics_drm.cpp
++++ b/minui/graphics_drm.cpp
+@@ -836,3 +836,43 @@ MinuiBackendDrm::~MinuiBackendDrm() {
+   close(drm_fd);
+   drm_fd = -1;
+ }
++
++// add by xgd: for screen capture start
++const GRSurfaceDrm* MinuiBackendDrm::GetCurrentDisplaySurface(DrmConnector connector) const {
++  if (connector >= DRM_MAX || !drm[connector].GRSurfaceDrms[0]) {
++    return nullptr;
++  }
++  
++  int current_buffer = drm[connector].current_buffer;
++  return drm[connector].GRSurfaceDrms[current_buffer].get();
++}
++
++GRSurface* MinuiBackendDrm::GetCurrentDisplaySurface() {
++  const GRSurfaceDrm* surface = GetCurrentDisplaySurface(DRM_MAIN);
++  return const_cast<GRSurface*>(static_cast<const GRSurface*>(surface));
++}
++
++GRSurface* MinuiBackendDrm::GetCurrentDisplayedSurface() {
++  // get current displayed surface (not the next frame surface)
++  // need to get the buffer opposite to the current current_buffer (i.e. the currently displayed buffer)
++  // because Flip() has already switched the current_buffer
++  if (active_display >= DRM_MAX || !drm[active_display].GRSurfaceDrms[0]) {
++    return nullptr;
++  }
++  
++  // get the buffer opposite to the current current_buffer (i.e. the currently displayed buffer)
++  int displayed_buffer = 1 - drm[active_display].current_buffer;
++  return drm[active_display].GRSurfaceDrms[displayed_buffer].get();
++}
++
++bool MinuiBackendDrm::GetDisplayInfo(DisplayInfo& info, DrmConnector connector) const {
++  if (connector >= DRM_MAX || !drm[connector].monitor_crtc) {
++    return false;
++  }
++  
++  info.width = drm[connector].monitor_crtc->mode.hdisplay;
++  info.height = drm[connector].monitor_crtc->mode.vdisplay;
++  info.refresh_rate = drm[connector].monitor_crtc->mode.vrefresh;
++  return true;
++}
++// add by xgd: for screen capture end
+diff --git a/minui/graphics_drm.h b/minui/graphics_drm.h
+index 5124dbe..4f051ee 100644
+--- a/minui/graphics_drm.h
++++ b/minui/graphics_drm.h
+@@ -83,6 +83,25 @@ class MinuiBackendDrm : public MinuiBackend {
+   void Blank(bool blank, DrmConnector index) override;
+   bool HasMultipleConnectors() override;
+ 
++  // add by xgd: for screen capture start
++  // Override to provide current display surface for screen capture
++  GRSurface* GetCurrentDisplaySurface() override;
++  
++  // Override to provide current displayed surface for screen capture
++  GRSurface* GetCurrentDisplayedSurface() override;
++
++  // add by xgd: get current displayed surface for screen capture
++  const GRSurfaceDrm* GetCurrentDisplaySurface(DrmConnector connector = DRM_MAIN) const;
++  
++  // add by xgd: get display info
++  struct DisplayInfo {
++    uint32_t width;
++    uint32_t height;
++    uint32_t refresh_rate;
++  };
++  bool GetDisplayInfo(DisplayInfo& info, DrmConnector connector = DRM_MAIN) const;
++  // add by xgd: for screen capture end
++
+  private:
+   int DrmDisableCrtc(drmModeAtomicReqPtr atomic_req, DrmConnector index);
+   int DrmEnableCrtc(drmModeAtomicReqPtr atomic_req, DrmConnector index);
+diff --git a/recovery_main.cpp b/recovery_main.cpp
+index e76dbac..7518ddb 100755
+--- a/recovery_main.cpp
++++ b/recovery_main.cpp
+@@ -62,6 +62,10 @@
+ 
+ #include "xgdrecovery/xgd_recovery.h"
+ 
++#ifdef ALLOW_SCREEN_CAPTURE
++#include "screen_capture_service.h"
++#endif
++
+ 
+ static constexpr const char* COMMAND_FILE = "/cache/recovery/command";
+ static constexpr const char* LOCALE_FILE = "/cache/recovery/last_locale";
+@@ -76,6 +80,13 @@ static bool IsDeviceUnlocked() {
+   return "orange" == android::base::GetProperty("ro.boot.verifiedbootstate", "");
+ }
+ 
++#ifdef ALLOW_SCREEN_CAPTURE
++// check if should enable screen capture service
++static bool ShouldEnableScreenCapture() {
++  return android::base::GetBoolProperty("ro.recovery.screen_capture", true);
++}
++#endif
++
+ static void UiLogger(android::base::LogId log_buffer_id, android::base::LogSeverity severity,
+                      const char* tag, const char* file, unsigned int line, const char* message) {
+   android::base::KernelLogger(log_buffer_id, severity, tag, file, line, message);
+@@ -129,9 +140,9 @@ static std::vector<std::string> get_args(const int argc, char** const argv, std:
+     std::string boot_recovery(boot.recovery);
+ 
+ 	//add by xgd
+-	//ÓÉÓÚedk2µÄÉî¿Ó£¬ËüµÄAsciiSPrintº¯Êý»áÇ¿ÖÆ°Ñ\n×ª»»³É\r\n£¬ÓÚÊÇÕâÀïÓÃ\n×ö·Ö¸ô·û
+-	//³öÀ´¶«Î÷»áºÍµ×ÏÂµÄ½âÎö¶¯×÷²»Æ¥Åä£¬µ¼ÖÂ²ÎÊý´¦ÀíÒì³£
+-	//edk2²»¸ÒÂÒ¸Ä£¬ËùÒÔ°ÑÕâÀï¸Ä³ÉÓÃ\r\nÀ´·Ö¸î
++	//ï¿½ï¿½ï¿½ï¿½edk2ï¿½ï¿½ï¿½ï¿½ï¿½Ó£ï¿½ï¿½ï¿½ï¿½ï¿½AsciiSPrintï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ç¿ï¿½Æ°ï¿½\n×ªï¿½ï¿½ï¿½ï¿½\r\nï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½\nï¿½ï¿½ï¿½Ö¸ï¿½ï¿½ï¿½
++	//ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Íµï¿½ï¿½ÂµÄ½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Æ¥ï¿½ä£¬ï¿½ï¿½ï¿½Â²ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ì³£
++	//edk2ï¿½ï¿½ï¿½ï¿½ï¿½Ò¸Ä£ï¿½ï¿½ï¿½ï¿½Ô°ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä³ï¿½ï¿½ï¿½\r\nï¿½ï¿½ï¿½Ö¸ï¿½
+ 	//std::vector<std::string> tokens = android::base::Split(boot_recovery, "\n");
+     std::vector<std::string> tokens = android::base::Split(boot_recovery, "\r\n");
+ 	
+@@ -472,6 +483,21 @@ int main(int argc, char** argv) {
+ 
+   SetLoggingSehandle(sehandle);
+ 
++#ifdef ALLOW_SCREEN_CAPTURE
++  // initialize screen capture service (only in debug version)
++  std::unique_ptr<ScreenCaptureService> screen_service;
++  if (ShouldEnableScreenCapture()) {
++    screen_service = std::make_unique<ScreenCaptureService>();
++    if (screen_service->Initialize()) {
++      screen_service->Start();
++      LOG(INFO) << "Screen capture service started";
++    } else {
++      LOG(ERROR) << "Failed to initialize screen capture service";
++      screen_service.reset();
++    }
++  }
++#endif
++
+   std::atomic<Device::BuiltinAction> action;
+   std::thread listener_thread(ListenRecoverySocket, ui, std::ref(action));
+   listener_thread.detach();
+@@ -579,6 +605,14 @@ int main(int argc, char** argv) {
+     }
+   }
+ 
++#ifdef ALLOW_SCREEN_CAPTURE
++  // clean up screen capture service
++  if (screen_service) {
++    screen_service->Stop();
++    LOG(INFO) << "Screen capture service stopped";
++  }
++#endif
++
+   // Should be unreachable.
+   return EXIT_SUCCESS;
+ }
